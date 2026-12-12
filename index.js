@@ -9,6 +9,7 @@
  * 业务逻辑全在 lib/actions.mjs（网页与工具共用一份实现），本文件只做 Host 装配。
  */
 import { readFile, stat } from 'node:fs/promises'
+import os from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { createActions, humanizeError } from './lib/actions.mjs'
@@ -20,6 +21,34 @@ export const inject = ['webServer', 'tools']
 
 const ROUTE_PREFIX = '/api/sendcomfy'
 const MAX_IMPORT_BYTES = 8 * 1024 * 1024
+
+/* ───────────────────────── 输入路径规范化（跨平台） ───────────────────────── */
+
+/**
+ * `~` / `~/…` / `~\…` 展开为主目录。模型和用户经常直接写 `~/wf.json`；
+ * 不展开的话相对解析会得到 `<workspace>/~/wf.json` 这种废路径。
+ * Windows 上主目录是 `%USERPROFILE%`（C:\Users\…），同样适用。
+ */
+export function expandHomePath(text, home = os.homedir()) {
+  const raw = String(text ?? '').trim()
+  if (raw === '~') return home
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(home, raw.slice(2))
+  return raw
+}
+
+/**
+ * Windows 专属：Git Bash / MSYS / Cygwin 风格的 `/c/Users/…`（或 `/c:/…`、`/D:/…`）
+ * 映射成 `C:/Users/…`。原生 Windows 上 `path.isAbsolute('/c/…')` 为 false，
+ * 直接 resolve 会拼出 `<当前盘>:\c\…` 的废路径；其他平台原样返回。
+ * 只认「单字符盘符段」：/tmp、/mnt 这类多字符 POSIX 目录不匹配，原样交给 resolve。
+ */
+export function mapMsysDrivePath(text, platform = process.platform) {
+  const raw = String(text ?? '')
+  if (platform !== 'win32') return raw
+  const match = /^\/([a-zA-Z])(?::\/|\/)(.*)$/.exec(raw)
+  if (!match) return raw
+  return `${match[1].toUpperCase()}:/${match[2]}`
+}
 
 /* ───────────────────────── 工具定义辅助 ───────────────────────── */
 
@@ -145,7 +174,8 @@ export function apply(ctx) {
 
   /** 工具入参里的相对路径按会话工作目录解析。 */
   async function resolveInputPath(agent, inputPath) {
-    const raw = String(inputPath || '').trim()
+    // ~ 展开 → Windows MSYS 盘符映射 → 绝对路径直通 / 相对工作区解析
+    const raw = mapMsysDrivePath(expandHomePath(inputPath))
     if (!raw) throw new Error('需要文件路径')
     if (isAbsolute(raw)) return raw
     const base = await workspaceOf(agent)

@@ -5,11 +5,11 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createActions } from '../lib/actions.mjs'
+import { createActions, uniqueRunImageName } from '../lib/actions.mjs'
 import { createStateStore } from '../lib/state.mjs'
 import { startMockComfy } from './mock-comfy.mjs'
 
@@ -68,6 +68,7 @@ test('getState 默认值 + setConfig 规范化 + test 连通性', async () => {
   await withEnv(async ({ actions, mock }) => {
     const initial = await actions.getState()
     assert.equal(initial.ok, true)
+    assert.match(initial.version, /^\d+\.\d+\.\d+/, 'getState 应带包版本（面板徽标用）')
     assert.match(initial.baseUrl, /^https?:\/\//)
     assert.equal(initial.workflows.length, 0)
 
@@ -455,5 +456,56 @@ test('§13 chooseWorkflow：服务器优先（默认只从服务器选），并�
     assert.equal(detail.workflow.sourcePath, first.sourcePath)
     const state = await actions.getState()
     assert.equal(state.workflows.length, 0)
+  })
+})
+
+/* ─────────────── Windows 落盘文件名：非法字符 / 保留设备名 ─────────────── */
+
+test('uniqueRunImageName：替换 Windows 非法字符、去前导点、保留设备名加 _ 前缀', () => {
+  assert.equal(uniqueRunImageName('out\\img:1*.png'), 'out_img_1_.png')
+  assert.equal(uniqueRunImageName('a?b"c<e>f|g.png'), 'a_b_c_e_f_g.png')
+  assert.equal(uniqueRunImageName('.hidden.png'), 'hidden.png')
+  assert.equal(uniqueRunImageName('con.png'), '_con.png')
+  assert.equal(uniqueRunImageName('NUL.txt'), '_NUL.txt')
+  assert.equal(uniqueRunImageName('com1'), '_com1')
+  assert.equal(uniqueRunImageName('lpt9.log'), '_lpt9.log')
+  assert.equal(uniqueRunImageName('PRN'), '_PRN')
+  assert.equal(uniqueRunImageName('image.png'), 'image.png')
+  assert.equal(uniqueRunImageName(''), 'image.png')
+  assert.equal(uniqueRunImageName(null), 'image.png')
+  assert.equal(uniqueRunImageName(undefined), 'image.png')
+})
+
+test('run 落盘：Windows 保留设备名文件名（con/nul/com1…）加 _ 前缀', async () => {
+  await withEnv(async ({ actions, mock, dir }) => {
+    await actions.setConfig({ baseUrl: mock.url })
+    const imported = await actions.importWorkflow({ name: 'reserved-names', json: apiWorkflow() })
+    assert.equal(imported.ok, true)
+
+    mock.setHistory({
+      status: { status_str: 'success', completed: true, messages: [] },
+      outputs: {
+        9: {
+          images: [
+            { filename: 'con.png', subfolder: '', type: 'output' },
+            { filename: 'nul.txt', subfolder: '', type: 'output' },
+            { filename: 'com1.jpg', subfolder: '', type: 'output' },
+            { filename: 'normal.png', subfolder: '', type: 'output' },
+          ],
+        },
+      },
+    })
+
+    const saveDir = join(dir, 'comfy-output')
+    const result = await actions.run({ workflow: imported.workflow.id, saveDir })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.images.length, 4)
+
+    const names = result.images.map((image) => String(image.path).split(/[\\/]/).pop())
+    assert.deepEqual(names, ['_con.png', '_nul.txt', '_com1.jpg', 'normal.png'])
+    for (const image of result.images) {
+      const info = await stat(image.path)
+      assert.ok(info.size > 0, `${image.path} 应有内容`)
+    }
   })
 })

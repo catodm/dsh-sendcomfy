@@ -14,7 +14,7 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { apply } from '../index.js'
+import { apply, expandHomePath, mapMsysDrivePath } from '../index.js'
 import { startMockComfy } from './mock-comfy.mjs'
 
 const COMFY_TOOL_NAMES = [
@@ -375,6 +375,86 @@ test('准入检查：没有 connection 时退回回环栅栏，非回环 Host �
     const ok = await fetch(`${env.server.url}/api/sendcomfy/state`)
     assert.equal(ok.status, 200)
   } finally {
+    await env.close()
+  }
+})
+
+/* ─────────────── Windows / 跨平台输入路径规范化 ─────────────── */
+
+test('expandHomePath：~ / ~/… / ~\\… 展开为主目录，其余原样', () => {
+  const home = join(tmpdir(), 'sendcomfy-fake-home')
+  assert.equal(expandHomePath('~', home), home)
+  assert.equal(expandHomePath('~/wf.json', home), join(home, 'wf.json'))
+  assert.equal(expandHomePath('~\\wf.json', home), join(home, 'wf.json'))
+  assert.equal(expandHomePath('  ~/wf.json  ', home), join(home, 'wf.json'))
+  assert.equal(expandHomePath('relative/wf.json', home), 'relative/wf.json')
+  assert.equal(expandHomePath('~user/x', home), '~user/x')
+  assert.equal(expandHomePath('', home), '')
+  assert.equal(expandHomePath(null, home), '')
+})
+
+test('mapMsysDrivePath：win32 上 /c/… → C:/…；多段路径与其他平台原样', () => {
+  assert.equal(mapMsysDrivePath('/c/Users/me/wf.json', 'win32'), 'C:/Users/me/wf.json')
+  assert.equal(mapMsysDrivePath('/D:/x/wf.json', 'win32'), 'D:/x/wf.json')
+  // 单字符后没有斜杠 → 不匹配盘符模式，原样
+  assert.equal(mapMsysDrivePath('/c', 'win32'), '/c')
+  // /tmp、/mnt 这类多字符段不是盘符，原样交给 resolve（Windows 上落到当前盘根）
+  assert.equal(mapMsysDrivePath('/tmp/x.json', 'win32'), '/tmp/x.json')
+  assert.equal(mapMsysDrivePath('/mnt/c/x.json', 'win32'), '/mnt/c/x.json')
+  assert.equal(mapMsysDrivePath('C:\\Users\\me\\wf.json', 'win32'), 'C:\\Users\\me\\wf.json')
+  assert.equal(mapMsysDrivePath('/c/Users/me/wf.json', 'linux'), '/c/Users/me/wf.json')
+})
+
+test('comfy_import_workflow 支持 ~ 路径与相对路径（os.homedir 展开）', async () => {
+  const env = await setup()
+  const previousHome = process.env.HOME
+  const homeRoot = await mkdtemp(join(tmpdir(), 'sendcomfy-home-'))
+  try {
+    process.env.HOME = homeRoot
+    const graph = {
+      3: { class_type: 'CLIPTextEncode', inputs: { text: 'a cat' }, _meta: { title: 'Positive' } },
+      4: { class_type: 'CLIPTextEncode', inputs: { text: 'blurry' }, _meta: { title: 'Negative' } },
+      5: { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+      6: {
+        class_type: 'KSampler',
+        inputs: {
+          seed: 1,
+          steps: 20,
+          cfg: 7,
+          sampler_name: 'euler',
+          scheduler: 'normal',
+          denoise: 1,
+          model: ['7', 0],
+          positive: ['3', 0],
+          negative: ['4', 0],
+          latent_image: ['5', 0],
+        },
+      },
+      7: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'sd_xl_base_1.0.safetensors' } },
+      8: { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['7', 2] } },
+      9: { class_type: 'SaveImage', inputs: { images: ['8', 0], filename_prefix: 'ComfyUI' } },
+    }
+    await writeFile(join(homeRoot, 'from-home.json'), JSON.stringify(graph), 'utf8')
+
+    const imported = await env.tools.get('comfy_import_workflow').execute({ name: 'home-wf', path: '~/from-home.json' })
+    assert.equal(imported.ok, true, JSON.stringify(imported))
+    assert.equal(imported.workflow.name, 'home-wf')
+
+    // Windows 风格的 ~\ 前缀同样成立（跨平台一致）
+    const importedBackslash = await env.tools.get('comfy_import_workflow').execute({ name: 'home-wf-2', path: '~\\from-home.json' })
+    assert.equal(importedBackslash.ok, true, JSON.stringify(importedBackslash))
+
+    // 回归：相对路径仍按会话工作区解析（workspaceOf 需要 exec.agent）
+    await writeFile(join(env.workspace, 'rel.json'), JSON.stringify(graph), 'utf8')
+    const importedRelative = await env.tools.get('comfy_import_workflow').execute(
+      { name: 'rel-wf', path: 'rel.json' },
+      { agent: { id: 'test-agent' } },
+    )
+    assert.equal(importedRelative.ok, true, JSON.stringify(importedRelative))
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    await rm(homeRoot, { recursive: true, force: true })
     await env.close()
   }
 })

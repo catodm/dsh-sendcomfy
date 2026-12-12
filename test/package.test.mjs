@@ -6,6 +6,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, stat, readdir } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -77,4 +78,18 @@ test('locale 目录可被 ./locale/*.json 导出覆盖', async () => {
   const entries = await readdir(join(packageRoot, 'locale'))
   const json = entries.filter((name) => name.endsWith('.json'))
   assert.ok(json.includes('en.json') && json.includes('zh.json'))
+})
+
+test('bin/sendcomfy.mjs --check：退出码 0，输出平台、状态目录与安装指令', () => {
+  const result = spawnSync(process.execPath, [join(packageRoot, 'bin', 'sendcomfy.mjs'), '--check'], {
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  assert.equal(result.status, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
+  assert.match(result.stdout, /Node \d+\.\d+\.\d+/)
+  // Windows 兼容性：CLI 要报出解析后的状态目录（%USERPROFILE%\.dsh\sendcomfy 或 ~/.dsh/sendcomfy）
+  assert.match(result.stdout, /平台 (win32|linux|darwin)/)
+  assert.match(result.stdout, /状态目录/)
+  assert.match(result.stdout, /sendcomfy/)
+  assert.match(result.stdout, /install_bundle/)
 })

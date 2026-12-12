@@ -1,6 +1,6 @@
 # dsh-sendcomfy 功能详解
 
-> 版本：v0.5.0 · 2026-11-24  
+> 版本：v0.6.0 · 2026-12-12  
 > 一句话：把 ComfyUI 接进 DeepSeek Harness —— 面板里直接浏览 ComfyUI 服务器上的工作流与模型，会话里的文本模型也能自己选工作流、填提示词、调参数并出图。
 
 ---
@@ -207,6 +207,8 @@
 | `<会话工作区>/comfy-output/<promptId 前 8 位>/` | `comfy_run` 下载的输出图片（工作区可读、可直接展示） |
 | `~/.dsh/sendcomfy/state.bad-*.json` | state 损坏时的自动备份 |
 
+Windows 上对应 `%USERPROFILE%\.dsh\sendcomfy\`（设置了 `DSH_HOME` 则在其下）。`state.json` 的原子写带 Windows 文件占用重试（EPERM/EBUSY/EACCES，20ms 起、封顶 200ms、最多 8 次）；输出图片文件名撞上保留设备名（con/nul/com1-9/lpt1-9）时自动加 `_` 前缀。
+
 ---
 
 ## 7. 错误与边界
@@ -219,12 +221,13 @@
 - **参数被 ComfyUI 拒绝**：返回 `nodeErrors`，按提示改 `params`（如枚举值不在列表）；
 - **AI 选型不准**：选型按文件名/目录启发式 + 确定性打分，不做图像语义理解；可先 `comfy_workflow(path)` 看参数，或把更对口的工作流放前面/改名；
 - **超时**：面板运行默认等 300s（可配），工具层最长 3600s；超时后任务可能还在跑，用 `comfy_result` 按 promptId 续查。
+- **Windows（v0.6.0）**：ComfyUI Desktop / 便携版默认 `127.0.0.1:8188` 直接连通；`state.json` 原子写对编辑器/杀毒/索引服务的短暂文件占用有界重试；`requests.log` 轮转失败自动清 `.1` 重试；工具路径入参支持 `C:\…`、UNC、`~\…` 与 Git Bash 风格 `/c/…`；CLI 在老式 conhost 自动退化为纯文本标记。
 
 ---
 
 ## 8. 快速上手
 
-1. 刷新 DSH 页面（版本号应为 v0.4.1）；
+1. 刷新 DSH 页面（版本号应为 v0.6.0）；
 2. 侧边栏打开「ComfyUI 桥接」→「连接」页填 `IP:端口` → 保存并测试；
 3. 「工作流」页搜索/点开一个工作流 → 填提示词、调参数 → 运行；
 4. 或在聊天里直接说：「用 ComfyUI 把这张图放大 4 倍」「画一只赛博朋克风格的猫，用 krea2」——AI 会自己选型、看参数、运行、回图。
@@ -241,4 +244,4 @@
 - 能力画像/选型：`lib/capabilities.mjs`
 - 本地状态：`lib/state.mjs`
 - HTTP 路由：`lib/http.mjs`
-- 测试：`test/*.test.mjs`（147 个用例）
+- 测试：`test/*.test.mjs`（181 个用例）

@@ -5,13 +5,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { createApiHandler, loopbackAdmission } from '../lib/http.mjs'
 
 function makeActions(overrides = {}) {
   const calls = []
   const base = {
-    getState: async () => ({ ok: true, baseUrl: 'http://127.0.0.1:8188', timeoutSec: 300, workflows: [], lastRuns: [] }),
+    getState: async () => ({ ok: true, version: '9.9.9-test', baseUrl: 'http://127.0.0.1:8188', timeoutSec: 300, workflows: [], lastRuns: [] }),
     setConfig: async (body) => {
       calls.push(['setConfig', body])
       return { ok: true, baseUrl: body.baseUrl || 'http://127.0.0.1:8188', timeoutSec: body.timeoutSec ?? 300 }
@@ -80,6 +83,7 @@ test('GET /api/sendcomfy/state 返回状态', async () => {
     const { response, json } = await getJson(`${server.url}/api/sendcomfy/state`)
     assert.equal(response.status, 200)
     assert.equal(json.ok, true)
+    assert.equal(json.version, '9.9.9-test', '/state 应透传 actions 给的 version')
     assert.equal(json.baseUrl, 'http://127.0.0.1:8188')
   } finally {
     await server.close()
@@ -406,4 +410,86 @@ test('loopbackAdmission：Origin 必须与 Host 同源，跨站与 null 一律�
   assert.equal(loopbackAdmission(req({ host: '127.0.0.1:3080', origin: 'http://127.0.0.1:9999' })), 403)
   assert.equal(loopbackAdmission(req({ host: '127.0.0.1:3080', origin: 'null' })), 403)
   assert.equal(loopbackAdmission(req({ host: '127.0.0.1:3080', origin: 'not-a-url' })), 403)
+})
+
+/* ─────────────── 请求日志：轮转（Windows rename 语义）与 DSH_HOME 键控缓存 ─────────────── */
+
+/** finish 事件在响应体送达之后异步触发；轮询等待日志落盘，避免竞态。 */
+async function waitFor(predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await predicate()) return true
+    if (Date.now() >= deadline) return false
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
+test('请求日志超 1MB 轮转为 requests.log.1（.1 已存在时覆盖，Windows 语义）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sendcomfy-http-log-'))
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  const { actions } = makeActions()
+  const server = await startServer(actions)
+  try {
+    const dir = join(root, 'sendcomfy')
+    await mkdir(dir, { recursive: true })
+    // 预填一条超过 1MB 的日志 + 一个已存在的 .1（模拟上一轮轮转的残留）
+    await writeFile(join(dir, 'requests.log'), `${'x'.repeat(1024)}\n`.repeat(1100), 'utf8')
+    await writeFile(join(dir, 'requests.log.1'), 'stale rotated log', 'utf8')
+
+    const { response } = await getJson(`${server.url}/api/sendcomfy/state`)
+    assert.equal(response.status, 200)
+
+    const logPath = join(dir, 'requests.log')
+    const rotatedPath = join(dir, 'requests.log.1')
+    assert.ok(
+      await waitFor(async () => (await readFile(logPath, 'utf8').catch(() => '')).includes('GET /api/sendcomfy/state')),
+      '新请求行应追加进轮转后的新 requests.log',
+    )
+    const rotated = await readFile(rotatedPath, 'utf8')
+    assert.ok(rotated.length > 1024 * 1024, '.1 应承载超限的原日志')
+    assert.ok(!rotated.includes('stale rotated log'), '.1 应被覆盖（Windows rename-over 语义）')
+    const fresh = await readFile(logPath, 'utf8')
+    assert.ok(fresh.length < 4096, '轮转后的新日志应该很小')
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('DSH_HOME 在请求之间改变 → 日志路径跟随新 home（缓存按键控失效）', async () => {
+  const rootA = await mkdtemp(join(tmpdir(), 'sendcomfy-http-a-'))
+  const rootB = await mkdtemp(join(tmpdir(), 'sendcomfy-http-b-'))
+  const previousHome = process.env.DSH_HOME
+  const { actions } = makeActions()
+  const server = await startServer(actions)
+  try {
+    process.env.DSH_HOME = rootA
+    await getJson(`${server.url}/api/sendcomfy/state`)
+    const logA = join(rootA, 'sendcomfy', 'requests.log')
+    assert.ok(
+      await waitFor(async () => {
+        try { await readFile(logA, 'utf8'); return true } catch { return false }
+      }),
+      'home A 应得到自己的 requests.log',
+    )
+
+    process.env.DSH_HOME = rootB
+    await getJson(`${server.url}/api/sendcomfy/state`)
+    const logB = join(rootB, 'sendcomfy', 'requests.log')
+    assert.ok(
+      await waitFor(async () => {
+        try { await readFile(logB, 'utf8'); return true } catch { return false }
+      }),
+      'home B 应得到自己的 requests.log（DSH_HOME 可能在加载后才被设置）',
+    )
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await server.close()
+    await rm(rootA, { recursive: true, force: true })
+    await rm(rootB, { recursive: true, force: true })
+  }
 })

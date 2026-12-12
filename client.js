@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
     const IMAGE_PATH = '/api/sendcomfy/image'
     const RUN_ROWS = 8
     const IMPORT_LIMIT_BYTES = 4 * 1024 * 1024
+    // 兜底版本（locale 字典用）；/state 返回 version 时面板优先显示实际在跑的版本
+    const PLUGIN_VERSION = '0.6.0'
 
     /* ── locale 字典（key 至少覆盖 CONTRACT §7.3） ───────────────────────── */
     const ZH = {
@@ -74,7 +76,7 @@ window.__ModuleLoader__.load({
       'wf.importFileTooBig': '文件过大（上限 4MB）',
       'wf.importing': '导入中…',
       'wf.importedAs': '已导入：{name}',
-      'panel.version': 'v0.5.3',
+      'panel.version': `v${PLUGIN_VERSION}`,
       'tab.workflows': '工作流',
       'conn.configureCta': '去配置连接',
       'tab.models': '模型',
@@ -228,7 +230,7 @@ window.__ModuleLoader__.load({
       'wf.importFileTooBig': 'File is too large (4MB limit)',
       'wf.importing': 'Importing…',
       'wf.importedAs': 'Imported: {name}',
-      'panel.version': 'v0.5.3',
+      'panel.version': `v${PLUGIN_VERSION}`,
       'tab.workflows': 'Workflows',
       'conn.configureCta': 'Configure connection',
       'tab.models': 'Models',
@@ -835,6 +837,7 @@ window.__ModuleLoader__.load({
     function normalizeState(data) {
       const source = data && typeof data === 'object' ? data : {}
       return {
+        version: typeof source.version === 'string' ? source.version : '',
         baseUrl: typeof source.baseUrl === 'string' ? source.baseUrl : '',
         timeoutSec: Number.isFinite(Number(source.timeoutSec)) ? Number(source.timeoutSec) : 300,
         clientId: typeof source.clientId === 'string' ? source.clientId : '',
@@ -2797,7 +2800,10 @@ window.__ModuleLoader__.load({
             h('h1', { className: 'sc-title' }, t('panel.title')),
             h('div', { className: 'sc-subRow' },
               h('p', { className: 'sc-sub' }, t('panel.subtitle')),
-              h('span', { className: 'sc-version', title: t('panel.version') }, t('panel.version')))),
+              h('span', { className: 'sc-version', title: t('panel.version') },
+                boot.phase === 'ok' && boot.data && boot.data.version
+                  ? `v${boot.data.version}`
+                  : t('panel.version')))),
           h('div', { className: 'sc-headActions' },
             h(Pill, { tone: pill.tone }, pill.label),
             h('button', {

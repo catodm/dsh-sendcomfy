@@ -14,7 +14,7 @@ const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const clientPath = join(packageRoot, 'client.js')
 
 const REQUIRED_LOCALE_KEYS = [
-  'panel.title', 'conn.title', 'conn.url', 'conn.urlHint', 'conn.timeout', 'conn.saveTest',
+  'panel.title', 'panel.version', 'conn.title', 'conn.url', 'conn.urlHint', 'conn.timeout', 'conn.saveTest',
   'conn.saving', 'conn.connected', 'conn.disconnected', 'conn.unsaved', 'conn.latency',
   'conn.version', 'conn.device', 'models.title', 'models.refresh', 'models.empty',
   'models.loading', 'models.error', 'models.copy', 'models.copied', 'models.total',
